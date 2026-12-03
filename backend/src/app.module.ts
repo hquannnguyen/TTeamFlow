@@ -13,12 +13,17 @@ import { PrismaModule } from "./prisma/prisma.module";
 import { ChecklistsModule } from "./modules/checklists/checklists.module";
 import { CommentsModule } from "./modules/comments/comments.module";
 import { AdminModule } from "./modules/admin/admin.module";
+import { AttachmentsModule } from "./modules/attachments/attachments.module";
+import { MailModule } from "./modules/mail/mail.module";
 import { NotificationsModule } from "./modules/notifications/notifications.module";
+import { StorageModule } from "./modules/storage/storage.module";
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     PrismaModule,
+    StorageModule,
+    MailModule,
     HealthModule,
     AuthModule,
     UsersModule,
@@ -26,6 +31,7 @@ import { NotificationsModule } from "./modules/notifications/notifications.modul
     ProjectMembersModule,
     KanbanModule,
     TasksModule,
+    AttachmentsModule,
     DashboardModule,
     ActivityLogsModule,
     ChecklistsModule,

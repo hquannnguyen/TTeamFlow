@@ -9,6 +9,24 @@ export interface KanbanTaskAssignment {
   };
 }
 
+export interface TaskAttachmentItem {
+  id: string;
+  taskId: string;
+  commentId?: string | null;
+  uploadedById: string;
+  type: 'LINK' | 'IMAGE' | 'FILE';
+  title: string;
+  url: string;
+  mimeType?: string | null;
+  fileSize?: number | null;
+  createdAt: string;
+  uploadedBy?: {
+    id: string;
+    fullName: string;
+    avatarUrl?: string | null;
+  };
+}
+
 export interface KanbanTask {
   id: string;
   projectId: string;
@@ -22,9 +40,11 @@ export interface KanbanTask {
   dueDate?: string | null;
   completedAt?: string | null;
   assignments?: KanbanTaskAssignment[];
+  attachments?: TaskAttachmentItem[];
   _count?: {
     checklistItems: number;
     comments: number;
+    attachments?: number;
   };
   /** Số mục checklist đã hoàn thành */
   checklistDone?: number;
@@ -271,6 +291,72 @@ export async function getActivityLogs(
     `/projects/${projectId}/activity-logs`,
     { params },
   );
+  return response.data.data;
+}
+
+export async function getTaskAttachments(taskId: string) {
+  const response = await http.get<{
+    success: true;
+    data: TaskAttachmentItem[];
+  }>(`/tasks/${taskId}/attachments`);
+  return response.data.data;
+}
+
+export async function addTaskLinkAttachment(
+  taskId: string,
+  dto: { url: string; title?: string; commentId?: string },
+) {
+  const response = await http.post<{
+    success: true;
+    data: TaskAttachmentItem;
+  }>(`/tasks/${taskId}/attachments/link`, dto);
+  return response.data.data;
+}
+
+export async function uploadTaskAttachments(
+  taskId: string,
+  files: File[],
+  commentId?: string,
+) {
+  const form = new FormData();
+  for (const file of files) {
+    form.append('files', file);
+  }
+  const url = commentId
+    ? `/tasks/${taskId}/attachments/upload?commentId=${encodeURIComponent(commentId)}`
+    : `/tasks/${taskId}/attachments/upload`;
+  const response = await http.post<{
+    success: true;
+    data: TaskAttachmentItem[];
+  }>(url, form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return response.data.data;
+}
+
+export async function downloadTaskAttachment(
+  attachmentId: string,
+  fileName: string,
+) {
+  const response = await http.get<Blob>(
+    `/attachments/${attachmentId}/download`,
+    { responseType: 'blob' },
+  );
+  const blobUrl = window.URL.createObjectURL(response.data);
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = fileName || 'attachment';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.URL.revokeObjectURL(blobUrl);
+}
+
+export async function deleteTaskAttachment(attachmentId: string) {
+  const response = await http.delete<{
+    success: true;
+    data: { success: boolean };
+  }>(`/attachments/${attachmentId}`);
   return response.data.data;
 }
 

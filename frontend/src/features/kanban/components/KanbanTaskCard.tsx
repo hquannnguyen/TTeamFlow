@@ -217,6 +217,17 @@ export function KanbanTaskCard({
         )}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {(task._count?.attachments ?? 0) > 0 && (
+            <span
+              className="stitch-card-attach-count"
+              title={`${task._count?.attachments} tài liệu / tệp đính kèm`}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+              </svg>
+              {task._count?.attachments}
+            </span>
+          )}
           {/* Priority label moved to bottom row */}
           <span className={`stitch-priority-badge ${priorityInfo.className}`}>
             {priorityInfo.text}

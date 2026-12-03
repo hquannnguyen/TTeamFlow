@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { TaskDetailSkeleton } from '../../../components/ui/Skeleton';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { fireConfetti } from '../../../components/ui/confetti';
 import {
@@ -16,12 +16,17 @@ import {
   updateChecklistItem,
   deleteChecklistItem,
   getActivityLogs,
+  uploadTaskAttachments,
   type KanbanTask,
 } from '../api/kanban.api';
 import { getProject } from '../../projects/api/projects.api';
 import { getMediaUrl } from '../../../api/http';
-import { toast } from '../../../components/ui/toast.store';
+import { toast, getBackendErrorMessage } from '../../../components/ui/toast.store';
 import { MemberAutocomplete } from '../components/MemberAutocomplete';
+import { LinkifiedText } from '../components/LinkifiedText';
+import { TaskAttachmentsSection } from '../components/TaskAttachmentsSection';
+import { extractClipboardImages } from '../utils/clipboard.util';
+import { useActiveProjectStore } from '../../projects/store/active-project.store';
 import { broadcastNotificationUpdate } from '../../notifications/utils/broadcast.util';
 
 function getInitials(name?: string) {
@@ -102,20 +107,6 @@ function formatCommentTimestamp(dateStr?: string | Date | null) {
   return timePart;
 }
 
-function renderCommentWithMentions(text: string) {
-  const parts = text.split(/(@[^\s@]+(?:\s+[^\s@]+)?)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('@')) {
-      return (
-        <span key={idx} className="comment-mention-tag">
-          {part}
-        </span>
-      );
-    }
-    return part;
-  });
-}
-
 interface TimelineItem {
   id: string;
   actorName: string;
@@ -129,17 +120,21 @@ interface TimelineItem {
 export function TaskDetailPage() {
   const { projectId = '', taskId = '' } = useParams<{ projectId: string; taskId: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
+  const { activeProjectId, setActiveProjectId } = useActiveProjectStore();
 
   const [activeTab, setActiveTab] = useState<'desc' | 'checklists'>('desc');
   const [activeBottomTab, setActiveBottomTab] = useState<'comments' | 'activity'>('comments');
 
   const [description, setDescription] = useState('');
+  const [isEditingDescription, setIsEditingDescription] = useState(false);
   const [newComment, setNewComment] = useState('');
   const [newChecklist, setNewChecklist] = useState('');
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState('');
   const [transferringUserId, setTransferringUserId] = useState<string | null>(null);
+  const commentFileInputRef = useRef<HTMLInputElement>(null);
 
   // Mention / Tag state
   const [showMentionDropdown, setShowMentionDropdown] = useState(false);
@@ -153,6 +148,12 @@ export function TaskDetailPage() {
   });
 
   const effectiveProjectId = projectId || task?.projectId || '';
+
+  useEffect(() => {
+    if (effectiveProjectId && effectiveProjectId !== activeProjectId) {
+      setActiveProjectId(effectiveProjectId);
+    }
+  }, [effectiveProjectId, activeProjectId, setActiveProjectId]);
 
   // Fetch Project Info
   const { data: project } = useQuery({
@@ -309,19 +310,47 @@ export function TaskDetailPage() {
   });
 
   const members = useMemo(() => project?.members || [], [project?.members]);
+  const memberNames = useMemo(
+    () => members.map((m) => m.user.fullName).filter(Boolean),
+    [members],
+  );
+  const attachments = useMemo(() => task?.attachments || [], [task?.attachments]);
   const assignedUsers = task?.assignments?.map((a) => a.user) || [];
   const assignedUserIds = new Set(assignedUsers.map((u) => u.id));
   const unassignedMembers = members.filter((m) => !assignedUserIds.has(m.user.id));
   const taskLogs = activityLogs.filter((log) => !log.entityId || log.entityId === taskId || log.metadata?.taskId === taskId);
 
-  // Handle comment typing & mention detection
+  const quickUploadMutation = useMutation({
+    mutationFn: (files: File[]) => uploadTaskAttachments(taskId, files),
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ['taskDetail', taskId] });
+      queryClient.invalidateQueries({ queryKey: ['kanban', effectiveProjectId] });
+      queryClient.invalidateQueries({ queryKey: ['activityLogs', effectiveProjectId, taskId] });
+      toast.success(`Đã đính kèm ${created.length} tệp vào công việc`);
+    },
+    onError: (err: unknown) => {
+      toast.error(getBackendErrorMessage(err, 'Không thể tải tệp lên'));
+    },
+  });
+
+  // Cuộn tới bình luận nếu URL có #comment-<id> (khi mở từ email/thông báo)
+  useEffect(() => {
+    if (!location.hash || !location.hash.startsWith('#comment-')) return;
+    const elId = location.hash.slice(1);
+    const el = document.getElementById(elId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [location.hash, comments]);
+
+  // Handle comment typing & mention detection (hỗ trợ tên tiếng Việt có khoảng trắng)
   const handleCommentChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     setNewComment(val);
 
-    const match = /@(\S*)$/.exec(val);
+    const match = /@([^\n@]{0,40})$/.exec(val);
     if (match) {
-      setMentionFilter(match[1].toLowerCase());
+      setMentionFilter(match[1].toLowerCase().trim());
       setShowMentionDropdown(true);
     } else {
       setShowMentionDropdown(false);
@@ -330,7 +359,7 @@ export function TaskDetailPage() {
 
   const handleSelectMention = (memberName: string) => {
     setNewComment((prev) => {
-      return prev.replace(/@\S*$/, '') + `@${memberName} `;
+      return prev.replace(/@[^\n@]{0,40}$/, '') + `@${memberName} `;
     });
     setShowMentionDropdown(false);
   };
@@ -410,6 +439,20 @@ export function TaskDetailPage() {
 
         case 'COMMENT_CREATED':
           return 'đã gửi tin nhắn:';
+
+        case 'TASK_ATTACHMENT_ADDED': {
+          const title = typeof meta?.title === 'string' ? meta.title : '';
+          return title
+            ? `đã thêm tài liệu/tệp "${title}"`
+            : 'đã thêm tệp đính kèm';
+        }
+
+        case 'TASK_ATTACHMENT_REMOVED': {
+          const title = typeof meta?.title === 'string' ? meta.title : '';
+          return title
+            ? `đã xóa tài liệu/tệp "${title}"`
+            : 'đã xóa tệp đính kèm';
+        }
 
         case 'TASK_UPDATED': {
           if (meta) {
@@ -835,24 +878,85 @@ export function TaskDetailPage() {
           <div className="task-tab-content">
             {activeTab === 'desc' ? (
               <div className="task-description-box">
-                <textarea
-                  className="task-desc-textarea"
-                  rows={5}
-                  placeholder={isArchived ? 'Chưa có mô tả cho nhiệm vụ này.' : 'Mô tả nội dung công việc cần làm...'}
-                  value={description}
-                  disabled={isArchived}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-                {!isArchived && (
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '10px' }}>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={() => updateTaskMutation.mutate({ description })}
-                      disabled={updateTaskMutation.isPending}
-                    >
-                      {updateTaskMutation.isPending ? 'Đang lưu...' : 'Lưu mô tả'}
-                    </button>
+                {!isArchived && isEditingDescription ? (
+                  <>
+                    <textarea
+                      className="task-desc-textarea"
+                      rows={6}
+                      autoFocus
+                      placeholder="Mô tả nội dung công việc... (Dán link https://... hoặc nhấn Ctrl+V để dán ảnh)"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      onPaste={(e) => {
+                        const pastedImages = extractClipboardImages(e.clipboardData);
+                        if (pastedImages.length > 0) {
+                          e.preventDefault();
+                          quickUploadMutation.mutate(pastedImages);
+                        }
+                      }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', gap: '10px', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '12px', color: 'var(--slate-500)' }}>
+                        Mẹo: Link trong mô tả sẽ nhấn được trực tiếp sau khi lưu. Có thể Ctrl+V để dán ảnh nhanh.
+                      </span>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => {
+                            setDescription(task?.description || '');
+                            setIsEditingDescription(false);
+                          }}
+                          disabled={updateTaskMutation.isPending}
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          onClick={() => {
+                            updateTaskMutation.mutate(
+                              { description },
+                              { onSuccess: () => setIsEditingDescription(false) },
+                            );
+                          }}
+                          disabled={updateTaskMutation.isPending}
+                        >
+                          {updateTaskMutation.isPending ? 'Đang lưu...' : 'Lưu mô tả'}
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div
+                    className="task-desc-viewer"
+                    onDoubleClick={() => {
+                      if (!isArchived) setIsEditingDescription(true);
+                    }}
+                  >
+                    {description.trim() ? (
+                      <div className="task-desc-rendered">
+                        <LinkifiedText text={description} />
+                      </div>
+                    ) : (
+                      <p className="task-desc-empty">
+                        {isArchived
+                          ? 'Chưa có mô tả cho nhiệm vụ này.'
+                          : 'Chưa có mô tả. Bấm "Chỉnh sửa mô tả" để thêm nội dung hoặc dán link tài liệu.'}
+                      </p>
+                    )}
+
+                    {!isArchived && (
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '12px' }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => setIsEditingDescription(true)}
+                        >
+                          Chỉnh sửa mô tả
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -947,6 +1051,14 @@ export function TaskDetailPage() {
           </div>
         </div>
 
+        {/* Attachments Section: Link tài liệu, Paste ảnh & Upload file */}
+        <TaskAttachmentsSection
+          taskId={taskId}
+          projectId={effectiveProjectId}
+          attachments={attachments}
+          isArchived={isArchived}
+        />
+
         {/* Bottom Section: Gửi tin & Hoạt động */}
         <div className="task-detail-bottom-section">
           <div className="task-tab-headers">
@@ -1025,9 +1137,16 @@ export function TaskDetailPage() {
                       <textarea
                         className="comment-textarea"
                         rows={3}
-                        placeholder="Viết bình luận hoặc thông báo (Gõ @ để tag thành viên, Enter để gửi)..."
+                        placeholder="Viết bình luận, dán link, Ctrl+V dán ảnh hoặc gõ @ để tag thành viên (Enter để gửi)..."
                         value={newComment}
                         onChange={handleCommentChange}
+                        onPaste={(e) => {
+                          const pastedImages = extractClipboardImages(e.clipboardData);
+                          if (pastedImages.length > 0) {
+                            e.preventDefault();
+                            quickUploadMutation.mutate(pastedImages);
+                          }
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') {
                             setShowMentionDropdown(false);
@@ -1051,6 +1170,43 @@ export function TaskDetailPage() {
                           }
                         }}
                       />
+
+                      <input
+                        ref={commentFileInputRef}
+                        type="file"
+                        multiple
+                        accept="image/jpeg,image/png,image/webp,image/gif,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.md,.zip"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const files = Array.from(e.target.files || []);
+                          if (files.length > 0) {
+                            quickUploadMutation.mutate(files.slice(0, 5));
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+
+                      <button
+                        type="button"
+                        className="comment-attach-btn"
+                        title="Đính kèm ảnh / tài liệu"
+                        aria-label="Đính kèm ảnh hoặc tài liệu"
+                        disabled={quickUploadMutation.isPending}
+                        onClick={() => commentFileInputRef.current?.click()}
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                        </svg>
+                      </button>
 
                       <button
                         type="submit"
@@ -1088,8 +1244,14 @@ export function TaskDetailPage() {
                     const authorName = author?.fullName || 'Thành viên';
                     const timeFormatted = formatCommentTimestamp(c.createdAt);
 
+                    const isHighlighted = location.hash === `#comment-${c.id}`;
+
                     return (
-                      <div key={c.id} className="comment-item">
+                      <div
+                        key={c.id}
+                        id={`comment-${c.id}`}
+                        className={`comment-item ${isHighlighted ? 'is-highlighted' : ''}`}
+                      >
                         {authorAvatar ? (
                           <img
                             src={authorAvatar}
@@ -1119,7 +1281,13 @@ export function TaskDetailPage() {
                               {timeFormatted}
                             </span>
                           </div>
-                          <p className="comment-text">{renderCommentWithMentions(c.content)}</p>
+                          <p className="comment-text">
+                            <LinkifiedText
+                              text={c.content}
+                              memberNames={memberNames}
+                              highlightMentions={true}
+                            />
+                          </p>
                         </div>
 
                         {!isArchived && (

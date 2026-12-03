@@ -312,6 +312,14 @@ export class TasksService {
           },
         },
         checklistItems: { orderBy: { position: "asc" } },
+        attachments: {
+          orderBy: { createdAt: "desc" },
+          include: {
+            uploadedBy: {
+              select: { id: true, fullName: true, avatarUrl: true },
+            },
+          },
+        },
       },
     });
 
@@ -642,6 +650,10 @@ export class TasksService {
           title: string;
           content: string;
           data: Record<string, unknown>;
+          emailContext?: {
+            isTransfer?: boolean;
+            transferredFromName?: string | null;
+          };
         }> = [];
 
         if (this.notifications) {
@@ -659,6 +671,10 @@ export class TasksService {
               title: "Chuyển giao nhiệm vụ",
               content: `Bạn vừa được chuyển giao nhiệm vụ "${updatedTask.title}" từ ${fromName}.`,
               data: { projectId: task.projectId, taskId: task.id },
+              emailContext: {
+                isTransfer: true,
+                transferredFromName: fromName,
+              },
             });
           } else if (addedIds.length > 0) {
             // 2. Thành viên mới được gán

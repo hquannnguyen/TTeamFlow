@@ -48,7 +48,11 @@ export class KanbanService {
               },
               // Giữ lại phần lấy số đếm từ code cũ để phục vụ render UI TaskCard
               _count: {
-                select: { checklistItems: true, comments: true },
+                select: {
+                  checklistItems: true,
+                  comments: true,
+                  attachments: true,
+                },
               },
               checklistItems: {
                 where: { isCompleted: true },
