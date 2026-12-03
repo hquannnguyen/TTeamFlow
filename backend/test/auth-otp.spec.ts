@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return, @typescript-eslint/require-await */
 import assert from "node:assert";
-import { BadRequestException, ConflictException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import * as bcrypt from "bcrypt";
 import { AuthService } from "../src/modules/auth/auth.service";
 
@@ -157,6 +161,40 @@ async function runTests() {
       ConflictException,
     );
     console.log("✔ Test 4: Từ chối gửi OTP khi email đã có tài khoản");
+  }
+
+  // 5. Rollback pending and throw 503 when configured mail delivery fails
+  {
+    let deletedEmail = "";
+    const mockPrisma: any = {
+      user: { findUnique: async () => null },
+      pendingRegistration: {
+        findUnique: async () => null,
+        upsert: async ({ create }: any) => create,
+        deleteMany: async () => ({ count: 0 }),
+        delete: async ({ where }: any) => {
+          deletedEmail = where.email;
+        },
+      },
+    };
+    const mockMail: any = {
+      sendRegistrationOtp: async () => ({ delivered: false, configured: true }),
+    };
+
+    const service = new AuthService(mockPrisma, {} as any, {} as any, mockMail);
+    await assert.rejects(
+      () =>
+        service.requestRegisterOtp({
+          fullName: "Fail Mail",
+          email: "failmail@example.com",
+          password: "Secret@123",
+        }),
+      ServiceUnavailableException,
+    );
+    assert.strictEqual(deletedEmail, "failmail@example.com");
+    console.log(
+      "✔ Test 5: Khi dịch vụ mail cấu hình sẵn bị lỗi gửi, ném ServiceUnavailableException và rollback pending",
+    );
   }
 
   console.log("\n🎉 Tất cả unit test Auth OTP đều PASS!");

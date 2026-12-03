@@ -2,6 +2,7 @@
 import assert from "node:assert";
 import { NotificationType, ProjectRole, ProjectStatus } from "@prisma/client";
 import { CommentsService } from "../src/modules/comments/comments.service";
+import { MailService } from "../src/modules/mail/mail.service";
 import { buildDynamicNotificationEmail } from "../src/modules/mail/templates/dynamic-email.template";
 import { NotificationsService } from "../src/modules/notifications/notifications.service";
 
@@ -206,6 +207,61 @@ async function runTests() {
     console.log(
       "✔ Test 3: Tag @Nguyễn Văn An không khớp nhầm sang @Nguyễn Văn A",
     );
+  }
+
+  // 4. MailService sends OTP via Brevo HTTPS API when BREVO_API_KEY is configured
+  {
+    const envMap: Record<string, string> = {
+      MAIL_ENABLED: "true",
+      BREVO_API_KEY: "xkeysib-test-key",
+      MAIL_FROM: "TTEAMFLOW <sender@example.com>",
+      APP_URL: "https://tteamflow.pages.dev",
+    };
+    const mockConfig: any = {
+      get: (key: string) => envMap[key],
+    };
+
+    const originalFetch = globalThis.fetch;
+    let capturedUrl = "";
+    let capturedApiKey = "";
+    let capturedBody: any = null;
+
+    globalThis.fetch = (async (url: any, init: any) => {
+      capturedUrl = String(url);
+      capturedApiKey = init?.headers?.["api-key"] ?? "";
+      capturedBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(JSON.stringify({ messageId: "<msg-1>" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const mailService = new MailService(mockConfig);
+      mailService.onModuleInit();
+      const result = await mailService.sendRegistrationOtp({
+        recipientName: "Quan",
+        recipientEmail: "user@example.com",
+        otpCode: "123456",
+        expiresInMinutes: 10,
+      });
+
+      assert.strictEqual(result.configured, true);
+      assert.strictEqual(result.delivered, true);
+      assert.strictEqual(capturedUrl, "https://api.brevo.com/v3/smtp/email");
+      assert.strictEqual(capturedApiKey, "xkeysib-test-key");
+      assert.deepStrictEqual(capturedBody.sender, {
+        name: "TTEAMFLOW",
+        email: "sender@example.com",
+      });
+      assert.deepStrictEqual(capturedBody.to, [{ email: "user@example.com" }]);
+      assert.ok(String(capturedBody.subject).includes("123456"));
+      console.log(
+        "✔ Test 4: MailService gửi OTP qua Brevo HTTPS API khi cấu hình BREVO_API_KEY",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   }
 
   console.log("\n🎉 Tất cả unit test Dynamic Email & Notifications đều PASS!");

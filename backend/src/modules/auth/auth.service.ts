@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
@@ -93,12 +94,35 @@ export class AuthService {
       },
     });
 
-    await this.mailService?.sendRegistrationOtp({
+    const mailResult = await this.mailService?.sendRegistrationOtp({
       recipientName: fullName,
       recipientEmail: email,
       otpCode,
       expiresInMinutes: OTP_EXPIRES_MS / 60000,
     });
+
+    if (mailResult?.configured && !mailResult.delivered) {
+      if (existingPending) {
+        await this.prisma.pendingRegistration.update({
+          where: { email },
+          data: {
+            fullName: existingPending.fullName,
+            passwordHash: existingPending.passwordHash,
+            otpHash: existingPending.otpHash,
+            expiresAt: existingPending.expiresAt,
+            attempts: existingPending.attempts,
+            lastSentAt: existingPending.lastSentAt,
+          },
+        });
+      } else {
+        await this.prisma.pendingRegistration
+          .delete({ where: { email } })
+          .catch(() => undefined);
+      }
+      throw new ServiceUnavailableException(
+        "Không thể gửi email xác nhận lúc này. Vui lòng thử lại sau.",
+      );
+    }
 
     return {
       message: "Mã xác nhận 6 số đã được gửi đến email của bạn",
@@ -220,12 +244,27 @@ export class AuthService {
       },
     });
 
-    await this.mailService?.sendRegistrationOtp({
+    const mailResult = await this.mailService?.sendRegistrationOtp({
       recipientName: pending.fullName,
       recipientEmail: email,
       otpCode,
       expiresInMinutes: OTP_EXPIRES_MS / 60000,
     });
+
+    if (mailResult?.configured && !mailResult.delivered) {
+      await this.prisma.pendingRegistration.update({
+        where: { email },
+        data: {
+          otpHash: pending.otpHash,
+          expiresAt: pending.expiresAt,
+          attempts: pending.attempts,
+          lastSentAt: pending.lastSentAt,
+        },
+      });
+      throw new ServiceUnavailableException(
+        "Không thể gửi lại email xác nhận lúc này. Vui lòng thử lại sau.",
+      );
+    }
 
     return {
       message: "Đã gửi lại mã xác nhận mới đến email của bạn",
