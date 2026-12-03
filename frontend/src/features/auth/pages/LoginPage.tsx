@@ -1,12 +1,26 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { login } from '../api/auth.api';
 import { useAuthStore } from '../store/auth.store';
 import { toast, getBackendErrorMessage } from '../../../components/ui/toast.store';
+
+function getSafeRedirectPath(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/login') ||
+    trimmed.startsWith('/register')
+  ) {
+    return null;
+  }
+  return trimmed;
+}
 
 // ── Validation schema ─────────────────────────────────────────────────────────
 const schema = z.object({
@@ -47,9 +61,18 @@ function EyeOffIcon() {
 export function LoginForm({ onSwitch }: { onSwitch: () => void }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const state = location.state as { successMessage?: string; email?: string } | null;
+  const [searchParams] = useSearchParams();
+  const state = location.state as {
+    successMessage?: string;
+    email?: string;
+    from?: string;
+  } | null;
   const { setAuth } = useAuthStore();
   const queryClient = useQueryClient();
+
+  const redirectTarget =
+    getSafeRedirectPath(searchParams.get('redirect')) ??
+    getSafeRedirectPath(state?.from);
 
   const [showPwd, setShowPwd] = useState(false);
   const [serverError, setServerError] = useState('');
@@ -72,7 +95,7 @@ export function LoginForm({ onSwitch }: { onSwitch: () => void }) {
       queryClient.clear();
       setAuth(result.accessToken, result.user);
       toast.success('Đăng nhập thành công!');
-      navigate('/projects', { replace: true });
+      navigate(redirectTarget ?? '/projects', { replace: true });
     } catch (err: unknown) {
       const msg = getBackendErrorMessage(err, 'Email hoặc mật khẩu không chính xác');
       setServerError(msg);
@@ -85,6 +108,13 @@ export function LoginForm({ onSwitch }: { onSwitch: () => void }) {
       <h1 className="auth-heading">Đăng nhập</h1>
       <p className="auth-sub">Chào mừng trở lại! Đăng nhập để tiếp tục với TTeamFlow</p>
       <form className="form-stack" onSubmit={handleSubmit(onSubmit)} noValidate>
+
+        {/* Deep-link info banner */}
+        {redirectTarget && !successBanner && (
+          <div className="form-success-banner" role="status">
+            <span>Vui lòng đăng nhập để mở trang bạn đã chọn.</span>
+          </div>
+        )}
 
         {/* Success banner (e.g. after changing password) */}
         {successBanner && (

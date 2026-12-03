@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsOptional,
   IsString,
   MaxLength,
@@ -30,4 +31,8 @@ export class UpdateProfileDto {
       "Số điện thoại không hợp lệ (VD: 0912345678 hoặc +84912345678 theo chuẩn E.164)",
   })
   phone?: string;
+
+  @IsOptional()
+  @IsBoolean({ message: "Trạng thái thông báo email phải là boolean" })
+  emailNotifications?: boolean;
 }

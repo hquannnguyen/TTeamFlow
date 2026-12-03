@@ -10,12 +10,13 @@ import { RegisterForm } from './RegisterPage';
  * nên khi chuyển trang lớp overlay trượt qua lại thay vì tải lại trang.
  */
 export function AuthPage() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const mode = pathname === '/register' ? 'register' : 'login';
 
   const { theme, toggle } = useTheme();
-  const go = (to: '/login' | '/register') => navigate(to, { replace: true });
+  const go = (to: '/login' | '/register') =>
+    navigate(`${to}${search}`, { replace: true });
 
   return (
     <div className="auth-stage">

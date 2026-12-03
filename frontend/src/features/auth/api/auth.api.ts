@@ -14,6 +14,18 @@ export interface RegisterPayload {
   password: string;
 }
 
+export interface RequestOtpResponse {
+  message: string;
+  email: string;
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+}
+
+export interface VerifyRegisterOtpPayload {
+  email: string;
+  otp: string;
+}
+
 // ── Responses ─────────────────────────────────────────────────────────────────
 
 export interface AuthResponse {
@@ -32,17 +44,43 @@ export async function login(payload: LoginPayload): Promise<AuthResponse> {
   return res.data.data;
 }
 
-/** POST /auth/register — returns 201 with the created user */
-export async function register(payload: RegisterPayload): Promise<AuthUser> {
+/** POST /auth/register/request-otp — sends 6-digit OTP before creating user */
+export async function requestRegisterOtp(
+  payload: RegisterPayload,
+): Promise<RequestOtpResponse> {
+  const res = await authHttp.post<{
+    success: true;
+    data: RequestOtpResponse;
+  }>('/auth/register/request-otp', payload);
+  return res.data.data;
+}
+
+/** POST /auth/register/verify-otp — verifies OTP and creates user */
+export async function verifyRegisterOtp(
+  payload: VerifyRegisterOtpPayload,
+): Promise<AuthUser> {
   const res = await authHttp.post<{
     success: true;
     data: AuthUser & { createdAt?: string };
-  }>('/auth/register', payload);
+  }>('/auth/register/verify-otp', payload);
 
-  // Backend returns createdAt too; we pick only the AuthUser fields
   const { id, fullName, email, systemRole } = res.data.data;
   return { id, fullName, email, systemRole };
 }
+
+/** POST /auth/register/resend-otp — resends OTP for pending registration */
+export async function resendRegisterOtp(
+  email: string,
+): Promise<RequestOtpResponse> {
+  const res = await authHttp.post<{
+    success: true;
+    data: RequestOtpResponse;
+  }>('/auth/register/resend-otp', { email });
+  return res.data.data;
+}
+
+/** Backward-compatible alias */
+export const register = requestRegisterOtp;
 
 /** GET /auth/me — returns current user from access token */
 export async function getMe(): Promise<AuthUser> {

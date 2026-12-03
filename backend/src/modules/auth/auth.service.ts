@@ -3,16 +3,25 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Optional,
   UnauthorizedException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
-import { PrismaService } from "../../prisma/prisma.service";
 import * as bcrypt from "bcrypt";
+import * as crypto from "crypto";
 import type { StringValue } from "ms";
+import { PrismaService } from "../../prisma/prisma.service";
+import { MailService } from "../mail/mail.service";
+import { ChangePasswordDto } from "./dto/change-password.dto";
 import { LoginDto } from "./dto/login.dto";
 import { RegisterDto } from "./dto/register.dto";
-import { ChangePasswordDto } from "./dto/change-password.dto";
+import { ResendRegisterOtpDto } from "./dto/resend-register-otp.dto";
+import { VerifyRegisterOtpDto } from "./dto/verify-register-otp.dto";
+
+const OTP_EXPIRES_MS = 10 * 60 * 1000;
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
 
 @Injectable()
 export class AuthService {
@@ -20,32 +29,210 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   async register(dto: RegisterDto) {
-    const email = dto.email.trim().toLowerCase();
-    const exists = await this.prisma.user.findUnique({ where: { email } });
+    return this.requestRegisterOtp(dto);
+  }
 
+  async requestRegisterOtp(dto: RegisterDto) {
+    const email = dto.email.trim().toLowerCase();
+    const fullName = dto.fullName.trim();
+
+    const exists = await this.prisma.user.findUnique({ where: { email } });
     if (exists) throw new ConflictException("Email đã được sử dụng");
 
-    const passwordHash = await bcrypt.hash(dto.password, 10);
+    const now = new Date();
+    const existingPending = await this.prisma.pendingRegistration.findUnique({
+      where: { email },
+    });
 
-    const user = await this.prisma.user.create({
-      data: {
-        fullName: dto.fullName.trim(),
+    if (existingPending) {
+      const elapsedMs = now.getTime() - existingPending.lastSentAt.getTime();
+      if (elapsedMs < OTP_RESEND_COOLDOWN_MS) {
+        const waitSeconds = Math.ceil(
+          (OTP_RESEND_COOLDOWN_MS - elapsedMs) / 1000,
+        );
+        throw new BadRequestException(
+          `Vui lòng chờ ${waitSeconds} giây trước khi gửi lại mã xác nhận`,
+        );
+      }
+    }
+
+    const passwordHash = await bcrypt.hash(dto.password, 10);
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = await bcrypt.hash(otpCode, 10);
+    const expiresAt = new Date(now.getTime() + OTP_EXPIRES_MS);
+
+    await this.prisma.pendingRegistration.upsert({
+      where: { email },
+      create: {
         email,
+        fullName,
         passwordHash,
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        lastSentAt: now,
       },
-      select: {
-        id: true,
-        fullName: true,
-        email: true,
-        systemRole: true,
-        createdAt: true,
+      update: {
+        fullName,
+        passwordHash,
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        lastSentAt: now,
       },
     });
 
-    return user;
+    // Dọn các bản ghi chờ xác thực đã quá hạn hơn 24 giờ
+    await this.prisma.pendingRegistration.deleteMany({
+      where: {
+        expiresAt: { lt: new Date(now.getTime() - 24 * 60 * 60 * 1000) },
+      },
+    });
+
+    await this.mailService?.sendRegistrationOtp({
+      recipientName: fullName,
+      recipientEmail: email,
+      otpCode,
+      expiresInMinutes: OTP_EXPIRES_MS / 60000,
+    });
+
+    return {
+      message: "Mã xác nhận 6 số đã được gửi đến email của bạn",
+      email,
+      expiresInSeconds: OTP_EXPIRES_MS / 1000,
+      resendCooldownSeconds: OTP_RESEND_COOLDOWN_MS / 1000,
+    };
+  }
+
+  async verifyRegisterOtp(dto: VerifyRegisterOtpDto) {
+    const email = dto.email.trim().toLowerCase();
+    const otp = dto.otp.trim();
+
+    const pending = await this.prisma.pendingRegistration.findUnique({
+      where: { email },
+    });
+
+    if (!pending) {
+      throw new BadRequestException(
+        "Yêu cầu đăng ký không tồn tại hoặc đã hết hạn. Vui lòng đăng ký lại.",
+      );
+    }
+
+    if (pending.expiresAt.getTime() < Date.now()) {
+      throw new BadRequestException(
+        "Mã xác nhận đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.",
+      );
+    }
+
+    if (pending.attempts >= OTP_MAX_ATTEMPTS) {
+      throw new BadRequestException(
+        "Bạn đã nhập sai mã quá nhiều lần. Vui lòng yêu cầu gửi lại mã mới.",
+      );
+    }
+
+    const isMatch = await bcrypt.compare(otp, pending.otpHash);
+    if (!isMatch) {
+      const nextAttempts = pending.attempts + 1;
+      await this.prisma.pendingRegistration.update({
+        where: { email },
+        data: { attempts: nextAttempts },
+      });
+      const remaining = Math.max(0, OTP_MAX_ATTEMPTS - nextAttempts);
+      throw new BadRequestException(
+        remaining > 0
+          ? `Mã xác nhận không chính xác (còn ${remaining} lần thử)`
+          : "Bạn đã nhập sai quá 5 lần. Vui lòng yêu cầu gửi lại mã mới.",
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const exists = await tx.user.findUnique({ where: { email } });
+      if (exists) {
+        await tx.pendingRegistration.delete({ where: { email } });
+        throw new ConflictException("Email đã được sử dụng");
+      }
+
+      const user = await tx.user.create({
+        data: {
+          fullName: pending.fullName,
+          email,
+          passwordHash: pending.passwordHash,
+          emailVerifiedAt: new Date(),
+        },
+        select: {
+          id: true,
+          fullName: true,
+          email: true,
+          systemRole: true,
+          emailVerifiedAt: true,
+          createdAt: true,
+        },
+      });
+
+      await tx.pendingRegistration.delete({ where: { email } });
+      return user;
+    });
+  }
+
+  async resendRegisterOtp(dto: ResendRegisterOtpDto) {
+    const email = dto.email.trim().toLowerCase();
+
+    const exists = await this.prisma.user.findUnique({ where: { email } });
+    if (exists) {
+      throw new ConflictException("Email đã được sử dụng");
+    }
+
+    const pending = await this.prisma.pendingRegistration.findUnique({
+      where: { email },
+    });
+    if (!pending) {
+      throw new BadRequestException(
+        "Không tìm thấy thông tin đăng ký đang chờ xác nhận. Vui lòng đăng ký lại.",
+      );
+    }
+
+    const now = new Date();
+    const elapsedMs = now.getTime() - pending.lastSentAt.getTime();
+    if (elapsedMs < OTP_RESEND_COOLDOWN_MS) {
+      const waitSeconds = Math.ceil(
+        (OTP_RESEND_COOLDOWN_MS - elapsedMs) / 1000,
+      );
+      throw new BadRequestException(
+        `Vui lòng chờ ${waitSeconds} giây trước khi gửi lại mã xác nhận`,
+      );
+    }
+
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = await bcrypt.hash(otpCode, 10);
+    const expiresAt = new Date(now.getTime() + OTP_EXPIRES_MS);
+
+    await this.prisma.pendingRegistration.update({
+      where: { email },
+      data: {
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        lastSentAt: now,
+      },
+    });
+
+    await this.mailService?.sendRegistrationOtp({
+      recipientName: pending.fullName,
+      recipientEmail: email,
+      otpCode,
+      expiresInMinutes: OTP_EXPIRES_MS / 60000,
+    });
+
+    return {
+      message: "Đã gửi lại mã xác nhận mới đến email của bạn",
+      email,
+      expiresInSeconds: OTP_EXPIRES_MS / 1000,
+      resendCooldownSeconds: OTP_RESEND_COOLDOWN_MS / 1000,
+    };
   }
 
   async login(dto: LoginDto) {
@@ -220,6 +407,12 @@ export class AuthService {
         data: { revokedAt: now },
       }),
     ]);
+
+    this.mailService?.enqueuePasswordChanged({
+      recipientName: user.fullName,
+      recipientEmail: user.email,
+      changedAt: now,
+    });
 
     return { message: "Đổi mật khẩu thành công. Vui lòng đăng nhập lại." };
   }

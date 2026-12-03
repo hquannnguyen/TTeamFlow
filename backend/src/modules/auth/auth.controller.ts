@@ -22,21 +22,37 @@ import { AuthService } from "./auth.service";
 import { ChangePasswordDto } from "./dto/change-password.dto";
 import { LoginDto } from "./dto/login.dto";
 import { RegisterDto } from "./dto/register.dto";
+import { ResendRegisterOtpDto } from "./dto/resend-register-otp.dto";
+import { VerifyRegisterOtpDto } from "./dto/verify-register-otp.dto";
 
 const getRefreshTokenCookieOptions = () => {
+  const sameSiteEnv = process.env.COOKIE_SAME_SITE?.trim().toLowerCase();
+  const sameSite: "lax" | "strict" | "none" =
+    sameSiteEnv === "none" || sameSiteEnv === "strict" || sameSiteEnv === "lax"
+      ? sameSiteEnv
+      : "lax";
+
   const isSecure =
-    process.env.COOKIE_SECURE !== undefined
-      ? process.env.COOKIE_SECURE === "true"
-      : process.env.NODE_ENV === "production" &&
-        (process.env.FRONTEND_ORIGIN?.startsWith("https://") ?? false);
+    sameSite === "none"
+      ? true
+      : process.env.COOKIE_SECURE !== undefined
+        ? process.env.COOKIE_SECURE === "true"
+        : process.env.NODE_ENV === "production" &&
+          (process.env.FRONTEND_ORIGIN?.startsWith("https://") ?? false);
 
   return {
     httpOnly: true,
-    sameSite: "lax" as const,
+    sameSite,
     secure: isSecure,
     maxAge: 7 * 24 * 60 * 60 * 1000,
     path: "/api/v1/auth",
   };
+};
+
+const getClearRefreshTokenCookieOptions = () => {
+  const { maxAge: _maxAge, ...rest } = getRefreshTokenCookieOptions();
+  void _maxAge;
+  return rest;
 };
 
 @Controller("auth")
@@ -47,9 +63,36 @@ export class AuthController {
   @UseGuards(RateLimitGuard)
   @RateLimit({ limit: 10, windowMs: 60 * 60 * 1000 })
   @Post("register")
-  @HttpCode(201)
+  @HttpCode(200)
   register(@Body() dto: RegisterDto) {
-    return this.authService.register(dto);
+    return this.authService.requestRegisterOtp(dto);
+  }
+
+  @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ limit: 10, windowMs: 60 * 60 * 1000 })
+  @Post("register/request-otp")
+  @HttpCode(200)
+  requestRegisterOtp(@Body() dto: RegisterDto) {
+    return this.authService.requestRegisterOtp(dto);
+  }
+
+  @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ limit: 15, windowMs: 15 * 60 * 1000 })
+  @Post("register/verify-otp")
+  @HttpCode(201)
+  verifyRegisterOtp(@Body() dto: VerifyRegisterOtpDto) {
+    return this.authService.verifyRegisterOtp(dto);
+  }
+
+  @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ limit: 10, windowMs: 60 * 60 * 1000 })
+  @Post("register/resend-otp")
+  @HttpCode(200)
+  resendRegisterOtp(@Body() dto: ResendRegisterOtpDto) {
+    return this.authService.resendRegisterOtp(dto);
   }
 
   @Public()
@@ -102,7 +145,7 @@ export class AuthController {
   ) {
     const refreshToken = request.cookies?.refresh_token as string | undefined;
     const result = await this.authService.logout(user?.id, refreshToken);
-    response.clearCookie("refresh_token", { path: "/api/v1/auth" });
+    response.clearCookie("refresh_token", getClearRefreshTokenCookieOptions());
     return result;
   }
 
@@ -114,7 +157,7 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ) {
     const result = await this.authService.changePassword(user.id, dto);
-    response.clearCookie("refresh_token", { path: "/api/v1/auth" });
+    response.clearCookie("refresh_token", getClearRefreshTokenCookieOptions());
     return result;
   }
 

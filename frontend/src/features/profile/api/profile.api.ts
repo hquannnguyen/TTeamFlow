@@ -10,12 +10,15 @@ export interface UserProfile {
   avatarUrl: string | null;
   systemRole: 'ADMIN' | 'USER';
   isActive: boolean;
+  emailVerifiedAt?: string | null;
+  emailNotifications?: boolean;
   createdAt: string;
 }
 
 export interface UpdateProfilePayload {
   fullName?: string;
   phone?: string;
+  emailNotifications?: boolean;
 }
 
 export interface ChangePasswordPayload {

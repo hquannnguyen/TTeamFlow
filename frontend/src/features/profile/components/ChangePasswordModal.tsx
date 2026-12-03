@@ -14,8 +14,10 @@ const schema = z
       .string()
       .min(8, 'Mật khẩu mới phải có ít nhất 8 ký tự')
       .max(72, 'Mật khẩu mới tối đa 72 ký tự')
+      .regex(/[a-z]/, 'Phải chứa ít nhất 1 chữ thường')
       .regex(/[A-Z]/, 'Phải chứa ít nhất 1 chữ hoa')
-      .regex(/[\d\W]/, 'Phải chứa ít nhất 1 chữ số hoặc ký tự đặc biệt'),
+      .regex(/\d/, 'Phải chứa ít nhất 1 chữ số')
+      .regex(/[^A-Za-z0-9]/, 'Phải chứa ít nhất 1 ký tự đặc biệt'),
     confirmPassword: z.string().min(1, 'Vui lòng xác nhận mật khẩu mới'),
   })
   .refine((d) => d.newPassword === d.confirmPassword, {
@@ -147,8 +149,10 @@ export function ChangePasswordModal({ onClose, onSuccess }: Props) {
 
   const passwordRequirements = [
     { label: 'Ít nhất 8 ký tự', ok: newPw.length >= 8 },
+    { label: 'Có chữ thường (a–z)', ok: /[a-z]/.test(newPw) },
     { label: 'Có chữ hoa (A–Z)', ok: /[A-Z]/.test(newPw) },
-    { label: 'Có chữ số hoặc ký tự đặc biệt', ok: /[\d\W]/.test(newPw) },
+    { label: 'Có chữ số (0–9)', ok: /\d/.test(newPw) },
+    { label: 'Có ký tự đặc biệt (!@#$...)', ok: /[^A-Za-z0-9]/.test(newPw) },
   ];
 
   return (

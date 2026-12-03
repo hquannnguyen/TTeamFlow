@@ -1,9 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
-import { register as registerUser } from '../api/auth.api';
+import {
+  requestRegisterOtp,
+  resendRegisterOtp,
+  verifyRegisterOtp,
+} from '../api/auth.api';
 import { toast, getBackendErrorMessage } from '../../../components/ui/toast.store';
 
 // ── Password policy (mirrors backend RegisterDto exactly) ─────────────────────
@@ -73,10 +77,20 @@ function EyeOffIcon() {
 // ── Component ─────────────────────────────────────────────────────────────────
 export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
-  const [showPwd, setShowPwd]         = useState(false);
+  const [showPwd, setShowPwd] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [serverError, setServerError] = useState('');
+
+  // Step 2 (OTP verification before creating account)
+  const [step, setStep] = useState<'form' | 'otp'>('form');
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [otpValue, setOtpValue] = useState('');
+  const [otpSubmitting, setOtpSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [expirySeconds, setExpirySeconds] = useState(0);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   const {
     register,
@@ -91,24 +105,187 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
   const passwordValue = watch('password');
   const strength = calcStrength(passwordValue ?? '');
 
+  useEffect(() => {
+    if (step !== 'otp') return;
+    const timer = window.setInterval(() => {
+      setExpirySeconds((prev) => (prev > 0 ? prev - 1 : 0));
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [step]);
+
+  function formatCountdown(totalSeconds: number) {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
   async function onSubmit(values: FormValues) {
     setServerError('');
     try {
-      await registerUser({
+      const res = await requestRegisterOtp({
         fullName: values.fullName,
         email: values.email,
         password: values.password,
       });
-      toast.success('Đăng ký tài khoản thành công! Vui lòng đăng nhập.');
-      navigate('/login', {
-        replace: true,
-        state: { registered: true, email: values.email },
-      });
+      setPendingEmail(res.email || values.email.trim().toLowerCase());
+      setOtpValue('');
+      setExpirySeconds(res.expiresInSeconds || 600);
+      setResendCooldown(res.resendCooldownSeconds || 60);
+      setStep('otp');
+      toast.success(res.message || 'Mã xác nhận đã được gửi đến email của bạn');
     } catch (err: unknown) {
       const msg = getBackendErrorMessage(err, 'Đã xảy ra lỗi. Vui lòng thử lại.');
       setServerError(msg);
       toast.error(msg);
     }
+  }
+
+  async function handleVerifyOtp(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanedOtp = otpValue.replace(/\D/g, '').slice(0, 6);
+    if (cleanedOtp.length !== 6) {
+      setServerError('Vui lòng nhập đủ 6 chữ số mã xác nhận');
+      return;
+    }
+
+    setServerError('');
+    setOtpSubmitting(true);
+    try {
+      await verifyRegisterOtp({ email: pendingEmail, otp: cleanedOtp });
+      toast.success('Xác thực thành công! Tài khoản đã được tạo, vui lòng đăng nhập.');
+      const redirectParam = searchParams.get('redirect');
+      const loginPath = redirectParam
+        ? `/login?redirect=${encodeURIComponent(redirectParam)}`
+        : '/login';
+      navigate(loginPath, {
+        replace: true,
+        state: {
+          registered: true,
+          email: pendingEmail,
+          successMessage: 'Đăng ký và xác thực email thành công! Vui lòng đăng nhập.',
+        },
+      });
+    } catch (err: unknown) {
+      const msg = getBackendErrorMessage(err, 'Mã xác nhận không hợp lệ');
+      setServerError(msg);
+      toast.error(msg);
+    } finally {
+      setOtpSubmitting(false);
+    }
+  }
+
+  async function handleResendOtp() {
+    if (resendCooldown > 0 || resending || !pendingEmail) return;
+    setServerError('');
+    setResending(true);
+    try {
+      const res = await resendRegisterOtp(pendingEmail);
+      setExpirySeconds(res.expiresInSeconds || 600);
+      setResendCooldown(res.resendCooldownSeconds || 60);
+      setOtpValue('');
+      toast.success(res.message || 'Đã gửi lại mã xác nhận mới');
+    } catch (err: unknown) {
+      const msg = getBackendErrorMessage(err, 'Không thể gửi lại mã xác nhận');
+      setServerError(msg);
+      toast.error(msg);
+    } finally {
+      setResending(false);
+    }
+  }
+
+  if (step === 'otp') {
+    return (
+      <>
+        <h1 className="auth-heading">Xác nhận Email</h1>
+        <p className="auth-sub">
+          Nhập mã xác nhận 6 chữ số đã gửi tới <strong>{pendingEmail}</strong> để hoàn tất tạo tài khoản.
+        </p>
+
+        <form className="form-stack" onSubmit={handleVerifyOtp} noValidate>
+          {serverError && (
+            <div className="form-error-banner" role="alert">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="u-icon-top">
+                <circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>
+              </svg>
+              {serverError}
+            </div>
+          )}
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="reg-otp">Mã xác nhận (6 chữ số)</label>
+            <input
+              id="reg-otp"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              maxLength={6}
+              placeholder="••••••"
+              className="form-input"
+              style={{
+                textAlign: 'center',
+                fontSize: '22px',
+                fontWeight: 700,
+                letterSpacing: '0.45em',
+                paddingLeft: '14px',
+              }}
+              value={otpValue}
+              onChange={(e) => setOtpValue(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--gray-500)', marginTop: 6 }}>
+              <span>
+                {expirySeconds > 0
+                  ? `Mã hết hạn sau ${formatCountdown(expirySeconds)}`
+                  : 'Mã đã hết hạn, vui lòng gửi lại mã mới'}
+              </span>
+              <button
+                type="button"
+                onClick={handleResendOtp}
+                disabled={resendCooldown > 0 || resending}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  cursor: resendCooldown > 0 || resending ? 'not-allowed' : 'pointer',
+                  color: resendCooldown > 0 ? 'var(--gray-400)' : 'var(--indigo-600)',
+                  fontWeight: 600,
+                  fontSize: '12px',
+                }}
+              >
+                {resending
+                  ? 'Đang gửi…'
+                  : resendCooldown > 0
+                    ? `Gửi lại (${resendCooldown}s)`
+                    : 'Gửi lại mã'}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={otpSubmitting || otpValue.length !== 6}
+            id="register-verify-otp-submit"
+          >
+            {otpSubmitting && <span className="btn-spinner" aria-hidden />}
+            {otpSubmitting ? 'Đang xác nhận…' : 'Xác nhận & Tạo tài khoản'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              setStep('form');
+              setServerError('');
+            }}
+            disabled={otpSubmitting}
+          >
+            ← Quay lại sửa thông tin / đổi email
+          </button>
+        </form>
+      </>
+    );
   }
 
   return (
@@ -248,7 +425,7 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
           id="register-submit"
         >
           {isSubmitting && <span className="btn-spinner" aria-hidden />}
-          {isSubmitting ? 'Đang tạo tài khoản…' : 'Tạo tài khoản'}
+          {isSubmitting ? 'Đang gửi mã xác nhận…' : 'Tiếp tục'}
         </button>
       </form>
 

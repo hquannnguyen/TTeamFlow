@@ -4,6 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { getProfile, updateProfile, updateAvatar } from '../api/profile.api';
 import type { UserProfile } from '../api/profile.api';
+import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { useAuthStore } from '../../auth/store/auth.store';
 import { getMediaUrl } from '../../../api/http';
 
@@ -85,6 +86,8 @@ export function ProfilePage() {
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [avatarError, setAvatarError] = useState(false);
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [savingEmailPref, setSavingEmailPref] = useState(false);
 
   useEffect(() => {
     setAvatarError(false);
@@ -167,6 +170,32 @@ export function ProfilePage() {
       setAvatarUploading(false);
       // Reset input so same file can be re-selected
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  // ── Toggle email notifications ────────────────────────────────────────────
+  async function handleToggleEmailNotifications() {
+    if (!profile || savingEmailPref) return;
+    const nextVal = !(profile.emailNotifications ?? true);
+    setSavingEmailPref(true);
+    try {
+      const updated = await updateProfile({ emailNotifications: nextVal });
+      setProfile(updated);
+      setToast({
+        message: nextVal
+          ? 'Đã bật nhận thông báo qua Email'
+          : 'Đã tắt nhận thông báo qua Email',
+        type: 'success',
+      });
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setToast({
+        message: typeof msg === 'string' ? msg : 'Không thể cập nhật cài đặt email.',
+        type: 'error',
+      });
+    } finally {
+      setSavingEmailPref(false);
     }
   }
 
@@ -336,9 +365,87 @@ export function ProfilePage() {
                 </div>
               </form>
             </div>
+
+            {/* Security & Notifications card */}
+            <div className="profile-card">
+              <h2 className="profile-section-title">Bảo mật &amp; Thông báo</h2>
+              <p className="profile-section-sub">Quản lý mật khẩu đăng nhập và tùy chọn nhận thông báo qua email.</p>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 18 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    paddingBottom: 14,
+                    borderBottom: '1px solid var(--gray-100)',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--gray-900)' }}>
+                      Mật khẩu tài khoản
+                    </div>
+                    <div style={{ fontSize: 13, color: 'var(--gray-500)', marginTop: 2 }}>
+                      Nên thay đổi mật khẩu định kỳ để bảo vệ tài khoản của bạn.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    id="profile-change-password-btn"
+                    onClick={() => setShowChangePassword(true)}
+                    style={{ width: 'auto', marginTop: 0 }}
+                  >
+                    Đổi mật khẩu
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--gray-900)' }}>
+                      Nhận thông báo qua Email
+                    </div>
+                    <div style={{ fontSize: 13, color: 'var(--gray-500)', marginTop: 2 }}>
+                      Gửi email khi được giao công việc, thêm vào dự án, được @tag hoặc có bình luận mới.
+                    </div>
+                  </div>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: savingEmailPref ? 'wait' : 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={profile?.emailNotifications ?? true}
+                      disabled={savingEmailPref}
+                      onChange={handleToggleEmailNotifications}
+                      style={{ width: 18, height: 18, accentColor: 'var(--indigo-600)', cursor: 'pointer' }}
+                    />
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-700)' }}>
+                      {(profile?.emailNotifications ?? true) ? 'Đang bật' : 'Đang tắt'}
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
+
+      {showChangePassword && (
+        <ChangePasswordModal
+          onClose={() => setShowChangePassword(false)}
+          onSuccess={(msg) => {
+            setShowChangePassword(false);
+            setToast({ message: msg, type: 'success' });
+          }}
+        />
+      )}
     </>
   );
 }
