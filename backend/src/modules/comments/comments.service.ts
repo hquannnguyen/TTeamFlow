@@ -116,13 +116,27 @@ export class CommentsService {
       const mentionedUserIds = new Set<string>();
       const payloads = [];
 
-      // 1. Quét @mentions
-      for (const m of projectMembers) {
-        if (
-          m.userId !== actorId &&
-          dto.content.includes(`@${m.user.fullName}`)
-        ) {
+      // 1. Quét @mentions (sắp xếp theo độ dài tên giảm dần để tránh khớp nhầm tiền tố tên)
+      const sortedMembers = [...projectMembers].sort(
+        (a, b) => b.user.fullName.length - a.user.fullName.length,
+      );
+      let remainingText = dto.content;
+
+      for (const m of sortedMembers) {
+        if (m.userId === actorId) continue;
+        const escapedName = m.user.fullName.replace(
+          /[.*+?^${}()|[\]\\]/g,
+          "\\$&",
+        );
+        const mentionRegex = new RegExp(
+          `@${escapedName}(?=$|[\\s.,!?;:)\\]}])`,
+        );
+        if (mentionRegex.test(remainingText)) {
           mentionedUserIds.add(m.userId);
+          remainingText = remainingText.replace(
+            new RegExp(`@${escapedName}(?=$|[\\s.,!?;:)\\]}])`, "g"),
+            "",
+          );
           const snippet =
             dto.content.length > 80
               ? `${dto.content.slice(0, 80)}...`
@@ -139,6 +153,10 @@ export class CommentsService {
               projectId: task.projectId,
               taskId: task.id,
               commentId: created.id,
+            },
+            emailContext: {
+              commentId: created.id,
+              commentContent: dto.content,
             },
           });
         }
@@ -164,6 +182,10 @@ export class CommentsService {
               projectId: task.projectId,
               taskId: task.id,
               commentId: created.id,
+            },
+            emailContext: {
+              commentId: created.id,
+              commentContent: dto.content,
             },
           });
         }

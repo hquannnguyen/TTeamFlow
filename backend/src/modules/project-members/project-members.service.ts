@@ -121,7 +121,8 @@ export class ProjectMembersService {
         type: NotificationType.PROJECT_INVITED,
         title: "Lời mời tham gia dự án",
         content: `Bạn đã được thêm vào dự án "${project.name}" với vai trò ${dto.role}.`,
-        data: { projectId },
+        data: { projectId, role: dto.role },
+        emailContext: { roleName: dto.role },
       });
     }
 

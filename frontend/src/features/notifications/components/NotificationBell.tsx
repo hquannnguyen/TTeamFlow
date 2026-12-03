@@ -11,6 +11,7 @@ import {
 import type { NotificationItemData } from '../types/notification.types';
 import { NotificationItem } from './NotificationItem';
 import { broadcastNotificationUpdate } from '../utils/broadcast.util';
+import { toast } from '../../../components/ui/toast.store';
 
 export const NotificationBell: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
@@ -38,6 +39,31 @@ export const NotificationBell: React.FC = () => {
       : typeof (unreadData as { data?: { unreadCount?: number } })?.data?.unreadCount === 'number'
         ? (unreadData as { data?: { unreadCount?: number } }).data!.unreadCount!
         : 0;
+
+  const prevUnreadCountRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!user?.id || unreadData === undefined) return;
+    const prev = prevUnreadCountRef.current;
+    prevUnreadCountRef.current = unreadCount;
+
+    if (prev !== null && unreadCount > prev) {
+      queryClient.invalidateQueries({ queryKey: ['notifications', 'list'] });
+      void getNotifications({ unreadOnly: true, limit: 1 })
+        .then((res) => {
+          const items = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
+          const latest = items[0];
+          if (latest) {
+            toast.info(`${latest.title}: ${latest.content}`);
+          } else {
+            toast.info('Bạn có thông báo mới');
+          }
+        })
+        .catch(() => {
+          // ignore transient fetch errors
+        });
+    }
+  }, [unreadCount, unreadData, user?.id, queryClient]);
 
   // 2. Notifications list query
   const { data: notifResponse, isLoading } = useQuery({
@@ -116,12 +142,17 @@ export const NotificationBell: React.FC = () => {
     // Deep navigation: mở trang chi tiết task nếu có taskId
     const targetTaskId = item.taskId || item.data?.taskId;
     const targetProjectId = item.projectId || item.data?.projectId;
+    const targetCommentId = item.data?.commentId;
+    const commentHash =
+      typeof targetCommentId === 'string' && targetCommentId
+        ? `#comment-${targetCommentId}`
+        : '';
 
     if (targetTaskId) {
       if (targetProjectId) {
-        navigate(`/projects/${targetProjectId}/tasks/${targetTaskId}`);
+        navigate(`/projects/${targetProjectId}/tasks/${targetTaskId}${commentHash}`);
       } else {
-        navigate(`/tasks/${targetTaskId}`);
+        navigate(`/tasks/${targetTaskId}${commentHash}`);
       }
     } else if (targetProjectId) {
       navigate(`/projects/${targetProjectId}/board`);
