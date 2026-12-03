@@ -22,9 +22,13 @@
     "test:dashboard": "tsx test/dashboard.spec.ts",
     "test:comments": "tsx test/comments.spec.ts",
     "test:notifications": "tsx test/notifications.spec.ts",
-    "test:all": "tsx test/guards.spec.ts && tsx test/kanban-reorder.spec.ts && tsx test/activity-logs.spec.ts && tsx test/members.spec.ts && tsx test/admin.spec.ts && tsx test/dashboard.spec.ts && tsx test/comments.spec.ts && tsx test/notifications.spec.ts"
+    "test:auth-otp": "tsx test/auth-otp.spec.ts",
+    "test:attachments": "tsx test/attachments.spec.ts",
+    "test:mail-notifications": "tsx test/mail-notifications.spec.ts",
+    "test:all": "tsx test/guards.spec.ts && tsx test/kanban-reorder.spec.ts && tsx test/activity-logs.spec.ts && tsx test/members.spec.ts && tsx test/admin.spec.ts && tsx test/dashboard.spec.ts && tsx test/comments.spec.ts && tsx test/notifications.spec.ts && tsx test/auth-otp.spec.ts && tsx test/attachments.spec.ts && tsx test/mail-notifications.spec.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1184.0",
     "@nestjs/common": "^11.1.6",
     "@nestjs/config": "^4.0.2",
     "@nestjs/core": "^11.1.6",
@@ -38,6 +42,7 @@
     "class-validator": "^0.14.2",
     "cookie-parser": "^1.4.7",
     "helmet": "^8.1.0",
+    "nodemailer": "^10.6.3",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "reflect-metadata": "^0.2.2",
@@ -54,6 +59,7 @@
     "@types/express": "^5.0.3",
     "@types/multer": "^2.2.0",
     "@types/node": "^22.18.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/passport-jwt": "^4.0.1",
     "eslint": "^9.34.0",
     "eslint-config-prettier": "^10.1.8",

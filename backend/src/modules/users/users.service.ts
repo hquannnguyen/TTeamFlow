@@ -2,8 +2,10 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
+import { StorageService } from "../storage/storage.service";
 import { UpdateProfileDto } from "./dto/update-profile.dto";
 import * as path from "path";
 import * as fs from "fs";
@@ -39,7 +41,10 @@ function matchesImageSignature(buffer: Buffer, mimetype: string): boolean {
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly storage?: StorageService,
+  ) {}
 
   async me(userId: string) {
     const user = await this.prisma.user.findUnique({
@@ -52,6 +57,8 @@ export class UsersService {
         phone: true,
         systemRole: true,
         isActive: true,
+        emailVerifiedAt: true,
+        emailNotifications: true,
         createdAt: true,
       },
     });
@@ -81,6 +88,9 @@ export class UsersService {
       data: {
         ...(dto.fullName !== undefined && { fullName: dto.fullName }),
         ...(dto.phone !== undefined && { phone: dto.phone || null }),
+        ...(dto.emailNotifications !== undefined && {
+          emailNotifications: dto.emailNotifications,
+        }),
       },
       select: {
         id: true,
@@ -90,6 +100,8 @@ export class UsersService {
         phone: true,
         systemRole: true,
         isActive: true,
+        emailVerifiedAt: true,
+        emailNotifications: true,
         createdAt: true,
       },
     });
@@ -117,32 +129,41 @@ export class UsersService {
       throw new BadRequestException("Nội dung file không phải ảnh hợp lệ");
     }
 
-    // Ensure uploads directory exists
-    const uploadDir = path.join(process.cwd(), "uploads", "avatars");
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
+    const filename = `${userId}-${Date.now()}.${ext}`;
+    const objectKey = `avatars/${filename}`;
+
+    let avatarUrl: string;
+    if (this.storage) {
+      const uploaded = await this.storage.upload({
+        objectKey,
+        buffer: file.buffer,
+        mimeType: file.mimetype,
+      });
+      avatarUrl = uploaded.url;
+    } else {
+      const uploadDir = path.join(process.cwd(), "uploads", "avatars");
+      if (!fs.existsSync(uploadDir)) {
+        fs.mkdirSync(uploadDir, { recursive: true });
+      }
+      fs.writeFileSync(path.join(uploadDir, filename), file.buffer);
+      avatarUrl = `/uploads/avatars/${filename}`;
     }
 
-    // Generate unique filename
-    const filename = `${userId}-${Date.now()}.${ext}`;
-    const filepath = path.join(uploadDir, filename);
-
-    // Write file
-    fs.writeFileSync(filepath, file.buffer);
-
-    // Delete old avatar if it exists and is a local file
     const existing = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { avatarUrl: true },
     });
-    if (existing?.avatarUrl?.startsWith("/uploads/avatars/")) {
-      const oldPath = path.join(process.cwd(), existing.avatarUrl);
-      if (fs.existsSync(oldPath)) {
-        fs.unlinkSync(oldPath);
+    if (existing?.avatarUrl) {
+      if (this.storage) {
+        await this.storage.deleteByUrl(existing.avatarUrl);
+      } else if (existing.avatarUrl.startsWith("/uploads/avatars/")) {
+        const oldPath = path.join(process.cwd(), existing.avatarUrl);
+        if (fs.existsSync(oldPath)) {
+          fs.unlinkSync(oldPath);
+        }
       }
     }
 
-    const avatarUrl = `/uploads/avatars/${filename}`;
     const updated = await this.prisma.user.update({
       where: { id: userId },
       data: { avatarUrl },
